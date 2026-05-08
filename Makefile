@@ -183,6 +183,7 @@ docker-multiarch:
 	docker buildx use radar-builder
 	docker buildx build \
 		--platform linux/amd64,linux/arm64 \
+		--target full \
 		--build-arg VERSION=$(VERSION) \
 		-t $(DOCKER_REPO):$(VERSION) \
 		-t $(DOCKER_REPO):latest \

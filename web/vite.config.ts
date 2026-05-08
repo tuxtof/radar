@@ -5,6 +5,8 @@ import path from 'path'
 
 export default defineConfig({
   plugins: [tailwindcss(), react()],
+  // Use relative asset paths so the build works under any --base-path prefix.
+  base: './',
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),

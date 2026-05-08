@@ -1,6 +1,7 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { RadarApp } from './RadarApp'
+import { setApiBase, setBasename } from './api/config'
 import { openExternal } from './utils/navigation'
 import './index.css'
 
@@ -151,6 +152,14 @@ window.addEventListener('mouseup', (e: MouseEvent) => {
 
 // Standalone Radar binary: same-origin API, router at root. Library consumers
 // (e.g. radar-hub-web) render <RadarApp apiBase="..." basename="..." /> instead.
+// When --base-path is set the server injects window.__RADAR_BASE_PATH so we can
+// configure the router and API base before mounting.
+const injectedBasePath = (window as any).__RADAR_BASE_PATH as string | undefined
+if (injectedBasePath) {
+  setBasename(injectedBasePath)
+  setApiBase(injectedBasePath + '/api')
+}
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <RadarApp />

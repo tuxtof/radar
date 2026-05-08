@@ -30,6 +30,7 @@ type AppConfig struct {
 	KubeconfigDirs   []string
 	Namespace        string
 	Port             int
+	BasePath         string
 	NoBrowser        bool
 	DevMode          bool
 	HistoryLimit     int
@@ -160,6 +161,7 @@ func CreateServer(cfg AppConfig) *server.Server {
 
 	serverCfg := server.Config{
 		Port:            cfg.Port,
+		BasePath:        cfg.BasePath,
 		DevMode:         cfg.DevMode,
 		StaticFS:        static.FS,
 		StaticRoot:      "dist",

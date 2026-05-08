@@ -1,10 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"io/fs"
 	"log"
@@ -15,6 +17,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -39,9 +42,9 @@ import (
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/internal/settings"
 	"github.com/skyhook-io/radar/internal/timeline"
-	topology "github.com/skyhook-io/radar/pkg/topology"
 	"github.com/skyhook-io/radar/internal/updater"
 	"github.com/skyhook-io/radar/internal/version"
+	topology "github.com/skyhook-io/radar/pkg/topology"
 )
 
 // Server is the Explorer HTTP server
@@ -49,6 +52,7 @@ type Server struct {
 	router          *chi.Mux
 	broadcaster     *SSEBroadcaster
 	port            int
+	basePath        string
 	devMode         bool
 	staticFS        fs.FS
 	startTime       time.Time
@@ -66,6 +70,7 @@ type Server struct {
 // Config holds server configuration
 type Config struct {
 	Port            int
+	BasePath        string         // URL path prefix for all routes (e.g. "/radar"). Empty = root.
 	DevMode         bool           // Serve frontend from filesystem instead of embedded
 	StaticFS        embed.FS       // Embedded frontend files
 	StaticRoot      string         // Path within StaticFS
@@ -83,6 +88,7 @@ func New(cfg Config) *Server {
 		router:          chi.NewRouter(),
 		broadcaster:     NewSSEBroadcaster(),
 		port:            cfg.Port,
+		basePath:        cfg.BasePath,
 		devMode:         cfg.DevMode,
 		startTime:       time.Now(),
 		mcpHandler:      cfg.MCPHandler,
@@ -163,6 +169,20 @@ func (s *Server) setupRoutes() {
 		r.Use(auth.Authenticate(s.authConfig))
 	}
 
+	if s.basePath != "" {
+		// Redirect bare base path → base path + "/" so the browser lands on the app.
+		r.Get(s.basePath, http.RedirectHandler(s.basePath+"/", http.StatusMovedPermanently).ServeHTTP)
+		r.Route(s.basePath, func(r chi.Router) {
+			s.mountRoutes(r)
+		})
+	} else {
+		s.mountRoutes(r)
+	}
+}
+
+// mountRoutes registers all application routes on r. r may be a sub-router
+// when a --base-path prefix is configured.
+func (s *Server) mountRoutes(r chi.Router) {
 	// Auth routes
 	if s.oidcHandler != nil {
 		r.Get("/auth/login", s.oidcHandler.HandleLogin)
@@ -397,38 +417,123 @@ func (s *Server) setupRoutes() {
 
 	// Static files (frontend) - SPA fallback to index.html
 	if s.staticFS != nil {
-		r.Handle("/*", spaHandler(http.FS(s.staticFS)))
+		r.Handle("/*", spaHandler(http.FS(s.staticFS), s.basePath))
 	} else if s.devMode {
 		// In dev mode, serve from web/dist
-		r.Handle("/*", spaHandler(http.Dir("web/dist")))
+		r.Handle("/*", spaHandler(http.Dir("web/dist"), s.basePath))
 	}
 }
 
-// spaHandler serves static files, falling back to index.html for SPA routing
-func spaHandler(fsys http.FileSystem) http.Handler {
+// spaHandler serves static files, falling back to index.html for SPA routing.
+// It always injects a <base href> into index.html so the browser resolves
+// relative asset URLs (./favicon.ico, ./assets/*.js) against the correct root
+// regardless of the current SPA route. When basePath is set it also injects
+// window.__RADAR_BASE_PATH so the frontend configures its router and API base.
+//
+// Note: chi's r.Route() strips the base path from its internal RoutePath but
+// does NOT modify r.URL.Path. We strip it here before file lookups so the
+// embedded FS (rooted at the build output) is addressed correctly.
+func spaHandler(fsys http.FileSystem, basePath string) http.Handler {
 	fileServer := http.FileServer(fsys)
 
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path := r.URL.Path
+	// Pre-read and transform index.html once at first request.
+	var (
+		indexOnce    sync.Once
+		indexContent []byte
+		indexErr     error
+	)
+	getIndex := func() ([]byte, error) {
+		indexOnce.Do(func() {
+			f, err := fsys.Open("/index.html")
+			if err != nil {
+				indexErr = err
+				return
+			}
+			defer f.Close()
+			raw, err := io.ReadAll(f)
+			if err != nil {
+				indexErr = err
+				return
+			}
+			// <base href> must be the first element inside <head> so the browser
+			// resolves all relative asset URLs (./favicon.ico, ./assets/*.js)
+			// against the app root, not against the current SPA route URL.
+			// Use "/" when serving at root, "/base-path/" when prefixed.
+			// html.EscapeString is used for the attribute value to prevent
+			// injection even if an unexpected character slips through validation.
+			baseHref := html.EscapeString(basePath + "/")
+			base := fmt.Sprintf(`<base href="%s">`, baseHref)
+			out := bytes.Replace(raw, []byte("<head>"), []byte("<head>"+base), 1)
+			if basePath != "" {
+				// json.Marshal produces a safe JSON string. We additionally
+				// escape "<" so "</script>" cannot appear inside the literal
+				// and break out of the script context.
+				jsonVal, _ := json.Marshal(basePath)
+				safeVal := bytes.ReplaceAll(jsonVal, []byte("<"), []byte(`\u003c`))
+				script := fmt.Sprintf(`<script>window.__RADAR_BASE_PATH=%s;</script>`, safeVal)
+				out = bytes.Replace(out, []byte("</head>"), []byte(script+"</head>"), 1)
+			}
+			indexContent = out
+		})
+		return indexContent, indexErr
+	}
 
-		// Try to open the file
-		f, err := fsys.Open(path)
+	serveIndex := func(w http.ResponseWriter, r *http.Request) {
+		content, err := getIndex()
 		if err != nil {
-			// File doesn't exist - serve index.html for SPA routing
+			// Fallback: let http.FileServer handle it (dev mode or missing build).
 			r.URL.Path = "/"
 			fileServer.ServeHTTP(w, r)
 			return
 		}
-		defer f.Close()
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		w.Write(content) //nolint:errcheck
+	}
 
-		// Check if it's a directory (and not the root)
-		stat, err := f.Stat()
-		if err != nil || (stat.IsDir() && path != "/") {
-			// For directories without index.html, serve root index.html
-			r.URL.Path = "/"
+	// fsPath strips the base path prefix from the request URL so the path is
+	// relative to the FS root (e.g. "/radar/assets/foo.js" → "/assets/foo.js").
+	fsPath := func(urlPath string) string {
+		if basePath == "" {
+			return urlPath
+		}
+		p := strings.TrimPrefix(urlPath, basePath)
+		if p == "" || p[0] != '/' {
+			p = "/" + p
+		}
+		return p
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := fsPath(r.URL.Path)
+
+		// Always serve the injected index for root and index.html requests.
+		if path == "/" || path == "/index.html" {
+			serveIndex(w, r)
+			return
 		}
 
-		fileServer.ServeHTTP(w, r)
+		// Try to open the file.
+		f, err := fsys.Open(path)
+		if err != nil {
+			// File doesn't exist - serve index.html for SPA routing.
+			serveIndex(w, r)
+			return
+		}
+		defer f.Close()
+
+		// Check if it's a directory - serve index.html for SPA routing.
+		stat, err := f.Stat()
+		if err != nil || stat.IsDir() {
+			serveIndex(w, r)
+			return
+		}
+
+		// Rewrite r.URL.Path to the FS-relative path so http.FileServer
+		// finds the correct file in the embedded FS.
+		r2 := r.Clone(r.Context())
+		r2.URL.Path = path
+		fileServer.ServeHTTP(w, r2)
 	})
 }
 
@@ -449,7 +554,7 @@ func (s *Server) StartWithReady(ready chan<- struct{}) error {
 	}
 	s.listener = ln
 
-	log.Printf("Starting Explorer server on http://localhost:%d", s.ActualPort())
+	log.Printf("Starting Explorer server on http://localhost:%d%s", s.ActualPort(), s.basePath)
 
 	if ready != nil {
 		close(ready)

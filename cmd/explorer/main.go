@@ -9,6 +9,8 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"regexp"
+	"strings"
 	"syscall"
 	"time"
 
@@ -61,6 +63,7 @@ func main() {
 	prometheusURL := flag.String("prometheus-url", fileCfg.PrometheusURL, "Manual Prometheus/VictoriaMetrics URL (skips auto-discovery)")
 	// MCP server
 	noMCP := flag.Bool("no-mcp", !fileCfg.MCPEnabledOr(true), "Disable MCP (Model Context Protocol) server for AI tools")
+	basePath := flag.String("base-path", "", "URL path prefix for all routes (e.g. /radar). Empty = serve at root.")
 	// Auth flags
 	authMode := flag.String("auth-mode", "none", "Authentication mode: none, proxy, or oidc")
 	authSecret := flag.String("auth-secret", "", "HMAC secret key for session cookies (auto-generated if empty)")
@@ -140,11 +143,26 @@ func main() {
 		log.Fatalf("--kubeconfig and --kubeconfig-dir are mutually exclusive")
 	}
 
+	// Normalize base path: ensure leading slash, strip trailing slash.
+	normalizedBasePath := strings.TrimRight(*basePath, "/")
+	if normalizedBasePath != "" && !strings.HasPrefix(normalizedBasePath, "/") {
+		normalizedBasePath = "/" + normalizedBasePath
+	}
+	// Only allow safe URL path characters: alphanumerics, hyphens, underscores,
+	// dots, and forward slashes. Reject anything that could break out of an
+	// HTML attribute or inline <script> context (quotes, angle brackets, etc.).
+	if normalizedBasePath != "" {
+		if !regexp.MustCompile(`^(/[a-zA-Z0-9._~!$&'()*+,;=:@%-]+)+$`).MatchString(normalizedBasePath) {
+			log.Fatalf("--base-path %q is invalid: use only URL-safe path characters (letters, digits, -, _, ., /)", normalizedBasePath)
+		}
+	}
+
 	cfg := app.AppConfig{
 		Kubeconfig:       *kubeconfig,
 		KubeconfigDirs:   app.ParseKubeconfigDirs(*kubeconfigDir),
 		Namespace:        *namespace,
 		Port:             *port,
+		BasePath:         normalizedBasePath,
 		NoBrowser:        *noBrowser,
 		DevMode:          *devMode,
 		HistoryLimit:     *historyLimit,
@@ -236,7 +254,7 @@ func main() {
 
 	// Open browser — server is confirmed ready to accept connections
 	if !cfg.NoBrowser {
-		url := fmt.Sprintf("http://localhost:%d", cfg.Port)
+		url := fmt.Sprintf("http://localhost:%d%s", cfg.Port, cfg.BasePath)
 		if cfg.Namespace != "" {
 			url += fmt.Sprintf("?namespace=%s", cfg.Namespace)
 		}
