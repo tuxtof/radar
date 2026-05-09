@@ -1,6 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { flushSync } from 'react-dom'
-import { useRefreshAnimation } from './hooks/useRefreshAnimation'
 import { startViewTransitionSafe } from '@skyhook-io/k8s-ui/utils/view-transition'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom'
@@ -17,10 +16,9 @@ import { TrafficView } from './components/traffic/TrafficView'
 import { CostView } from './components/cost/CostView'
 import { AuditView } from './components/audit/AuditView'
 import { HelmReleaseDrawer } from './components/helm/HelmReleaseDrawer'
-import { PortForwardProvider, PortForwardIndicator, PortForwardPanel } from './components/portforward/PortForwardManager'
+import { PortForwardProvider, PortForwardPanel } from './components/portforward/PortForwardManager'
 import { DockProvider, BottomDock, useDock, useOpenLocalTerminal } from './components/dock'
 import { DURATION_DOCK } from '@skyhook-io/k8s-ui/utils/animation'
-import { ContextSwitcher } from './components/ContextSwitcher'
 import { useNavCustomization } from './context/NavCustomization'
 import { ContextSwitchProvider, useContextSwitch } from './context/ContextSwitchContext'
 import { ConnectionProvider, useConnection } from './context/ConnectionContext'
@@ -35,18 +33,17 @@ import { CommandPalette } from './components/ui/CommandPalette'
 import { DiagnosticsOverlay } from './components/ui/DiagnosticsOverlay'
 import { useEventSource } from './hooks/useEventSource'
 import { useNamespaces, useSwitchContext, useAuthMe } from './api/client'
-import { routePath, apiUrl, getAuthHeaders, getCredentialsMode } from './api/config'
+import { routePath } from './api/config'
 import { KeyboardShortcutProvider, useRegisterShortcut, useRegisterShortcuts } from './hooks/useKeyboardShortcuts'
 import { useAnimatedUnmount } from './hooks/useAnimatedUnmount'
 import radarLoadingIcon from '@skyhook-io/k8s-ui/assets/radar/radar-icon-loading.svg'
-import radarIcon from '../public/images/radar/radar-icon.svg'
-import { RefreshCw, Network, List, Clock, Package, Sun, Moon, Activity, Home, Star, Search, Bug, Settings, SquareTerminal, ShieldCheck } from 'lucide-react'
+import { Network, List, Clock, Package, Sun, Moon, Activity, Home, Search, Bug, SquareTerminal, ShieldCheck } from 'lucide-react'
 import { useTheme } from './context/ThemeContext'
 import { Tooltip } from './components/ui/Tooltip'
 import { LargeClusterNamespacePicker } from './components/shared/LargeClusterNamespacePicker'
 import { SettingsDialog } from './components/settings/SettingsDialog'
 import type { TopologyNode, GroupingMode, MainView, SelectedResource, SelectedHelmRelease, NodeKind, TopologyMode, Topology, K8sEvent } from './types'
-import { kindToPlural, openExternal } from './utils/navigation'
+import { kindToPlural } from './utils/navigation'
 import type { ContextSwitcherHandle } from './components/ContextSwitcher'
 
 // All possible node kinds (core + GitOps)
@@ -548,7 +545,7 @@ function AppInner() {
   // forceNamespaceFilter is only set for large clusters that require server-side filtering.
   // Fleet mode uses 'resources' topology on the backend — filtering is client-side
   const sseMode = topologyMode === 'fleet' ? 'resources' : topologyMode
-  const { topology, connected, reconnect: reconnectSSE } = useEventSource(namespaces, sseMode as 'resources' | 'traffic', {
+  const { topology } = useEventSource(namespaces, sseMode as 'resources' | 'traffic', {
     onContextSwitchComplete: endSwitch,
     onContextSwitchProgress: updateProgress,
     onContextChanged: () => {
@@ -585,7 +582,6 @@ function AppInner() {
     },
     onK8sEvent: handleK8sEvent,
   }, forceNamespaceFilter, showPolicyEffect)
-  const [reconnect, isReconnecting] = useRefreshAnimation(reconnectSSE)
 
   // Apply live topology updates only when not paused. While paused, buffer the
   // latest snapshot so we can apply it instantly when the user resumes.
@@ -832,62 +828,6 @@ function AppInner() {
     <div className="flex flex-col h-screen bg-theme-base min-w-[800px]">
       {/* Header */}
       <header className="relative z-50 flex items-center justify-between px-4 py-2 bg-theme-base/90 backdrop-blur-sm border-b border-theme-border/50">
-        {/* Left: Logo + Cluster info */}
-        <div className="flex items-center gap-4 shrink-0">
-          {navCustomization.brandSlot ?? <Logo />}
-
-          <div className="flex items-center gap-2">
-            {navCustomization.contextSlot ?? <ContextSwitcher ref={contextSwitcherRef} />}
-            {/* Connection status - next to cluster name */}
-            <div className="flex items-center gap-1.5 ml-1">
-              <Tooltip
-                content={
-                  !connected
-                    ? 'Disconnected'
-                    : crdDiscoveryStatus === 'discovering'
-                      ? 'Connected — discovering Custom Resources...'
-                      : 'Connected'
-                }
-                delay={100}
-                position="bottom"
-              >
-                <span
-                  className={`w-2 h-2 rounded-full ${
-                    !connected
-                      ? 'bg-red-500'
-                      : crdDiscoveryStatus === 'discovering'
-                        ? 'bg-amber-400 animate-pulse'
-                        : 'bg-green-500'
-                  }`}
-                />
-              </Tooltip>
-              {/* Inline label only for non-steady states where the user
-                  might need to act or wait. The healthy "Connected" case
-                  is the dot alone; the dot's tooltip discloses it. Keeping
-                  "Connected" text here would expand the left section and
-                  collide with the absolute-centered nav block at xl, which
-                  is the same breakpoint where nav labels appear. */}
-              {(!connected || crdDiscoveryStatus === 'discovering') && (
-                <span className="text-xs text-theme-text-tertiary hidden xl:inline">
-                  {!connected ? 'Disconnected' : 'Discovering Custom Resources...'}
-                </span>
-              )}
-              {!connected && (
-                <button
-                  onClick={reconnect}
-                  disabled={isReconnecting}
-                  className="p-1 text-theme-text-secondary hover:text-theme-text-primary disabled:opacity-50"
-                  title="Reconnect"
-                >
-                  <RefreshCw className={`w-3 h-3 ${isReconnecting ? 'animate-spin' : ''}`} />
-                </button>
-              )}
-            </div>
-            {/* Port forwards indicator — shown only when sessions exist */}
-            <PortForwardIndicator />
-          </div>
-        </div>
-
         {/* Center: View tabs — absolute centered on wide, flows after left section on narrow */}
         <div className="md:absolute md:left-1/2 md:-translate-x-1/2 flex items-center gap-1 bg-theme-elevated/50 rounded-full p-1 ml-2 md:ml-0">
           {([
@@ -952,13 +892,6 @@ function AppInner() {
             </kbd>
           </button>
 
-          {/* GitHub star — hidden in embedded mode (not OSS-distribution chrome). */}
-          {!navCustomization.embedded && (
-            <div className="hidden lg:block">
-              <GitHubStarButton />
-            </div>
-          )}
-
           {/* Local terminal */}
           {capabilities.localTerminal && (
             <button
@@ -980,24 +913,6 @@ function AppInner() {
             <div className="hidden md:block">
               <ThemeToggle />
             </div>
-          )}
-
-          {/* Settings — hidden in embedded mode. The standalone dialog
-              exposes local-binary controls (kubeconfig paths, server port,
-              "open browser on start", "Stop and restart the radar command
-              to apply") that don't apply to a hosted user who doesn't SSH
-              into the cluster. The audit view still opens the dialog via
-              its "N namespaces hidden" link for the narrow audit-ignores
-              setting — that's a deliberate escape hatch, not a general
-              surface. */}
-          {!navCustomization.embedded && (
-            <button
-              onClick={() => setShowSettings(true)}
-              className="p-1.5 rounded-md bg-theme-elevated hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary transition-colors"
-              title="Settings"
-            >
-              <Settings className="w-4 h-4" />
-            </button>
           )}
 
           {/* User menu (when auth enabled) — hidden in embedded mode;
@@ -1473,180 +1388,6 @@ function App() {
         </ContextSwitchProvider>
       </CapabilitiesProvider>
     </ConnectionProvider>
-  )
-}
-
-// Header brand: emerald-square radar icon + stacked "Radar" / "by Skyhook"
-// wordmark. Shares its visual shape with the radar-hub-web shell so the
-// standalone OSS app and the embedded Cloud experience read as the same
-// product, and is narrow enough to leave room for the cluster switcher
-// and nav block on standard laptop viewports.
-function Logo() {
-  return (
-    <div className="flex items-center gap-2.5">
-      <div className="relative w-7 h-7 rounded-lg overflow-hidden flex-shrink-0 bg-emerald-500/10 border border-emerald-500/20">
-        <img
-          src={radarIcon}
-          alt=""
-          aria-hidden
-          className="w-full h-full p-0.5"
-          // Fail loud on a missing/blocked asset rather than rendering an
-          // empty emerald square next to the wordmark — the latter reads
-          // as broken chrome with no diagnostics. Most likely cause is a
-          // build/deploy path mismatch.
-          onError={(e) =>
-            console.error('Radar logo asset failed to load:', (e.currentTarget as HTMLImageElement).src)
-          }
-        />
-      </div>
-      <div className="flex flex-col leading-none">
-        <span className="font-semibold text-[15px] tracking-tight text-theme-text-primary">Radar</span>
-        <span className="text-[9px] mt-0.5 tracking-wide uppercase text-theme-text-tertiary">by Skyhook</span>
-      </div>
-    </div>
-  )
-}
-
-// GitHub star button with live star count + programmatic starring via gh CLI
-// Shows a callout popover when the backend says shouldPrompt is true (synced with CLI state)
-function GitHubStarButton() {
-  const [starCount, setStarCount] = useState<number | null>(null)
-  const [starred, setStarred] = useState(false)
-  const [ghAvailable, setGhAvailable] = useState(false)
-  const [showCallout, setShowCallout] = useState(false)
-  const calloutRef = useRef<HTMLDivElement>(null)
-  const buttonRef = useRef<HTMLAnchorElement>(null)
-
-  useEffect(() => {
-    // Fetch star count from GitHub public API
-    fetch('https://api.github.com/repos/skyhook-io/radar')
-      .then(res => res.ok ? res.json() : null)
-      .then(data => { if (data && typeof data.stargazers_count === 'number') setStarCount(data.stargazers_count) })
-      .catch(() => {})
-
-    // Check if user already starred (via backend/gh CLI) and whether to show prompt
-    fetch(apiUrl('/github/starred'), { credentials: getCredentialsMode(), headers: getAuthHeaders() })
-      .then(res => res.ok ? res.json() : null)
-      .then(data => {
-        if (data) {
-          setStarred(data.starred)
-          setGhAvailable(data.ghAvailable)
-          if (data.shouldPrompt && !data.starred) {
-            // Delay the callout, then re-check in case CLI prompted during the wait
-            setTimeout(() => {
-              fetch(apiUrl('/github/starred'), { credentials: getCredentialsMode(), headers: getAuthHeaders() })
-                .then(res => res.ok ? res.json() : null)
-                .then(fresh => {
-                  if (fresh?.shouldPrompt && !fresh.starred) {
-                    setShowCallout(true)
-                  }
-                })
-                .catch(() => {})
-            }, 3000)
-          }
-        }
-      })
-      .catch(() => {})
-  }, [])
-
-  const handleDismiss = useCallback(() => {
-    setShowCallout(false)
-    fetch(apiUrl('/github/dismiss'), { method: 'POST', credentials: getCredentialsMode(), headers: getAuthHeaders() }).catch(() => {})
-  }, [])
-
-  // Close callout when clicking outside
-  useEffect(() => {
-    if (!showCallout) return
-    const handleClickOutside = (e: MouseEvent) => {
-      if (
-        calloutRef.current && !calloutRef.current.contains(e.target as Node) &&
-        buttonRef.current && !buttonRef.current.contains(e.target as Node)
-      ) {
-        handleDismiss()
-      }
-    }
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [showCallout, handleDismiss])
-
-  const handleClick = (e: React.MouseEvent) => {
-    if (starred) return // Already starred, just let the link open GitHub
-
-    if (ghAvailable) {
-      // Star via backend gh CLI
-      e.preventDefault()
-      fetch(apiUrl('/github/star'), { method: 'POST', credentials: getCredentialsMode(), headers: getAuthHeaders() })
-        .then(res => res.ok ? res.json() : null)
-        .then(data => {
-          if (data?.starred) {
-            setStarred(true)
-            setShowCallout(false)
-            setStarCount(prev => prev !== null ? prev + 1 : prev)
-          }
-        })
-        .catch(() => {
-          // Fallback: open GitHub in browser
-          openExternal('https://github.com/skyhook-io/radar')
-        })
-    } else {
-      // No gh CLI — link opens GitHub; dismiss the callout
-      setShowCallout(false)
-      fetch(apiUrl('/github/dismiss'), { method: 'POST', credentials: getCredentialsMode(), headers: getAuthHeaders() }).catch(() => {})
-    }
-  }
-
-  return (
-    <div className="relative">
-      <a
-        ref={buttonRef}
-        href="https://github.com/skyhook-io/radar"
-        target="_blank"
-        rel="noopener noreferrer"
-        onClick={handleClick}
-        className="flex items-center gap-1.5 h-7 px-2 rounded-md transition-colors bg-theme-elevated hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary"
-      >
-        <svg className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
-        <Star className={`w-3 h-3 hidden xl:block ${starred ? 'text-yellow-500 fill-current' : ''}`} />
-        {starCount !== null && (
-          <>
-            <span className="w-px h-3 bg-theme-border hidden xl:block" />
-            <span className="text-xs tabular-nums hidden xl:inline">{starCount.toLocaleString()}</span>
-          </>
-        )}
-      </a>
-
-      {/* Callout popover — synced with CLI star.json state */}
-      {showCallout && (
-        <div
-          ref={calloutRef}
-          className="absolute top-full right-0 mt-2 w-64 p-3 bg-theme-surface border border-theme-border rounded-lg shadow-lg z-50"
-        >
-          {/* Arrow */}
-          <div className="absolute -top-1.5 right-4 w-3 h-3 bg-theme-surface border-l border-t border-theme-border rotate-45" />
-          <p className="text-sm text-theme-text-primary mb-2">
-            Enjoying Radar? Show your support with a star!
-          </p>
-          <div className="flex items-center gap-2">
-            <a
-              href="https://github.com/skyhook-io/radar"
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={handleClick}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-yellow-500/15 text-yellow-500 hover:bg-yellow-500/25 rounded-md transition-colors"
-            >
-              <Star className="w-3.5 h-3.5" />
-              Star on GitHub
-            </a>
-            <button
-              onClick={handleDismiss}
-              className="px-2 py-1.5 text-xs text-theme-text-tertiary hover:text-theme-text-secondary transition-colors"
-            >
-              Maybe later
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
   )
 }
 
